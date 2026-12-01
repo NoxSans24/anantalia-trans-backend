@@ -902,14 +902,40 @@ test('Anatalia Fleet Integration: deleteModel (hard vs safe deactivate), photo u
     assert.equal(photo2AfterDelete.status, 404);
     assert.equal(logs.some((l) => l.action === 'FLEET_MODEL_DELETED' && l.resourceId === model1Id), true);
 
-    // 9. Permanent delete model2 (has units/bookings) -> safe deactivation + hidden from public catalog
+    // 9. BUG-001: Permanent delete model2 (has units/bookings) -> DITOLAK 409, model tidak diubah (bukan diam-diam nonaktif)
     const del2 = await fetch(`${base}/api/v1/admin/vehicle-models/${model2Id}?permanent=true`, { method: 'DELETE' });
-    assert.equal(del2.status, 200);
+    assert.equal(del2.status, 409);
     const del2Body = await del2.json();
-    assert.equal(del2Body.deleted, false);
-    assert.equal(del2Body.deactivated, true);
+    assert.equal(del2Body.error.code, 'MODEL_HAS_RELATIONS');
+    assert.match(del2Body.error.message, /Nonaktifkan/);
+    assert.equal(models.has(model2Id), true);
+    assert.equal(models.get(model2Id).isActive, true);
+    assert.equal(models.get(model2Id).isVerified, true);
+
+    // 9b. Nonaktifkan via endpoint PATCH /vehicle-models/:id/status (operasi terpisah dari DELETE)
+    const deactPatch = await fetch(`${base}/api/v1/admin/vehicle-models/${model2Id}/status`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ isActive: false }),
+    });
+    assert.equal(deactPatch.status, 200);
+    assert.equal((await deactPatch.json()).item.isActive, false);
+    assert.equal(models.has(model2Id), true);
     assert.equal(models.get(model2Id).isActive, false);
-    assert.equal(models.get(model2Id).isVerified, false);
+
+    // 9c. Aktifkan kembali via PATCH /vehicle-models/:id/status, lalu uji kompatibilitas DELETE tanpa permanent
+    const reactPatch = await fetch(`${base}/api/v1/admin/vehicle-models/${model2Id}/status`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ isActive: true }),
+    });
+    assert.equal(reactPatch.status, 200);
+    assert.equal(models.get(model2Id).isActive, true);
+
+    const deact2 = await fetch(`${base}/api/v1/admin/vehicle-models/${model2Id}`, { method: 'DELETE' });
+    assert.equal(deact2.status, 204);
+    assert.equal(models.has(model2Id), true);
+    assert.equal(models.get(model2Id).isActive, false);
 
     const catAfter = await fetch(`${base}/api/v1/public/fleet-catalog`);
     const catAfterBody = await catAfter.json();
@@ -947,4 +973,72 @@ test('CMS validateSafeUrl accepts pasted external URLs, www. normalization, and 
     'data:image/avif;base64,AAAABBBB==',
   );
   assert.throws(() => validateSafeUrl('javascript:alert(1)', { allowDataImage: true }), { code: 'INVALID_INPUT' });
+});
+
+test('Post-Fix Integrity Audit: PricingRule relation blocks model hard-delete, inactive customer detail works, and Prisma P2023 maps cleanly to 404', async () => {
+  const { createPrismaFleetRepository } = await import('../../src/fleet/prisma-fleet.repository.js');
+  const { createCustomerService } = await import('../../src/customer/customer.service.js');
+  const { createInMemoryCustomerRepository } = await import('../../src/customer/in-memory-customer.repository.js');
+  const { createPrismaCustomerRepository } = await import('../../src/customer/prisma-customer.repository.js');
+  const { createPrismaBookingRepository } = await import('../../src/booking/prisma-booking.repository.js');
+
+  // 1. prisma-fleet.repository#hasRelations detects PricingRule references
+  const fleetRepo = createPrismaFleetRepository({
+    vehicleUnit: { count: async () => 0 },
+    booking: { count: async () => 0 },
+    pricingRule: { count: async () => 2 },
+  });
+  const rel = await fleetRepo.model.hasRelations('11111111-1111-4111-8111-111111111111', 'toyota-avanza');
+  assert.equal(rel.pricingRuleCount, 2);
+  assert.equal(rel.hasRelations, true);
+
+  const fleetSvc = createFleetService({
+    repository: {
+      transaction: (w) => w({
+        model: {
+          get: async () => ({ id: '11111111-1111-4111-8111-111111111111', name: 'Toyota Avanza', slug: 'toyota-avanza' }),
+          hasRelations: async () => rel,
+        },
+      }),
+    },
+    authorizationService: { requirePermission: async () => {} },
+    activityLog: { log: async () => {} },
+  });
+  await assert.rejects(
+    fleetSvc.deleteModel({ actor: 'admin', id: '11111111-1111-4111-8111-111111111111' }),
+    (err) => err.status === 409 && err.code === 'MODEL_HAS_RELATIONS' && /2 aturan tarif/.test(err.message),
+  );
+
+  // 2. customer.service#getCustomerById returns inactive customer without false 404
+  const custRepo = createInMemoryCustomerRepository([
+    { id: 'c-inactive-1', name: 'CV Nonaktif', phone: '+62811111111', email: null, isActive: false, createdAt: '2026-11-01T00:00:00.000Z' },
+  ]);
+  const custSvc = createCustomerService({
+    repository: custRepo,
+    authorizationService: { hasPermission: async () => true },
+  });
+  const detail = await custSvc.getCustomerById({ userId: 'admin', id: 'c-inactive-1' });
+  assert.equal(detail.item.id, 'c-inactive-1');
+  assert.equal(detail.item.isActive, false);
+
+  // 3. Prisma repositories map P2023 invalid UUID errors cleanly to null/false (404 instead of 500)
+  const p2023 = Object.assign(new Error('Invalid UUID'), { code: 'P2023' });
+  const prismaCustomerRepo = createPrismaCustomerRepository({
+    customer: {
+      findUnique: async () => { throw p2023; },
+      deleteMany: async () => { throw p2023; },
+    },
+  });
+  assert.equal(await prismaCustomerRepo.getCustomerById('not-a-uuid'), null);
+  assert.equal(await prismaCustomerRepo.getCustomerByIdAnyStatus('not-a-uuid'), null);
+  assert.equal(await prismaCustomerRepo.deleteCustomer('not-a-uuid'), false);
+
+  const prismaBookingRepo = createPrismaBookingRepository({
+    booking: {
+      findUnique: async () => { throw p2023; },
+      deleteMany: async () => { throw p2023; },
+    },
+  });
+  assert.equal(await prismaBookingRepo.getBookingById('not-a-uuid'), null);
+  assert.equal(await prismaBookingRepo.deleteBookingIfStatusIn('not-a-uuid', ['completed', 'cancelled']), false);
 });

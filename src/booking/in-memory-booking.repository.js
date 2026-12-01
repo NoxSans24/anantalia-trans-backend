@@ -97,6 +97,12 @@ export function createInMemoryBookingRepository(initialData = []) {
       return { ...record };
     },
 
+    async deleteBookingIfStatusIn(id, statuses) {
+      const item = bookings.get(id);
+      if (!item || !statuses.includes(item.status)) return false;
+      return bookings.delete(id);
+    },
+
     clear() {
       bookings.clear();
     },

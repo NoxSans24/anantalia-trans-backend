@@ -62,6 +62,10 @@ export function createInMemoryCustomerRepository(initialData = []) {
       return { ...record };
     },
 
+    async deleteCustomer(id) {
+      return customers.delete(id);
+    },
+
     async deactivateCustomer(id) {
       const item = customers.get(id);
       if (!item) return false;

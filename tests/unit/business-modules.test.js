@@ -234,8 +234,8 @@ test('customerService validates phone/email, prevents phone/email duplicates, al
     { code: 'CUSTOMER_DUPLICATE', status: 409 },
   );
 
-  // Deactivate and reactivate
-  await customerService.deleteCustomer({ userId: 'u-1', id: first.item.id });
+  // Deactivate (via update) and reactivate
+  await customerService.updateCustomer({ userId: 'u-1', id: first.item.id, input: { isActive: false } });
   const inactiveList = await customerService.listCustomers({ userId: 'u-1', query: { status: 'inactive' } });
   assert.equal(inactiveList.items.length, 1);
 
@@ -245,6 +245,111 @@ test('customerService validates phone/email, prevents phone/email duplicates, al
     input: { isActive: true },
   });
   assert.equal(reactivated.item.isActive, true);
+});
+
+test('BUG-002: deleteCustomer menghapus permanen pelanggan aktif maupun nonaktif dan tidak salah melapor "Customer not found"', async () => {
+  const { createInMemoryCustomerRepository } = await import('../../src/customer/in-memory-customer.repository.js');
+  const repo = createInMemoryCustomerRepository();
+  const logs = [];
+  const service = createCustomerService({
+    repository: repo,
+    authorizationService: createMockAuth(['CUSTOMER_VIEW', 'CUSTOMER_CREATE', 'CUSTOMER_UPDATE', 'CUSTOMER_DELETE']),
+    activityLog: { async log(entry) { logs.push(entry); } },
+  });
+
+  const active = await service.createCustomer({ userId: 'u-1', input: { name: 'Aktif', phone: '+6281000000001' } });
+  const toInactive = await service.createCustomer({ userId: 'u-1', input: { name: 'Nonaktif', phone: '+6281000000002' } });
+  await service.updateCustomer({ userId: 'u-1', id: toInactive.item.id, input: { isActive: false } });
+
+  // Pelanggan nonaktif tampil di daftar status=all, lalu dihapus: sebelumnya 404 "Customer not found"
+  const all = await service.listCustomers({ userId: 'u-1', query: { status: 'all' } });
+  assert.equal(all.items.length, 2);
+  const delInactive = await service.deleteCustomer({ userId: 'u-1', id: toInactive.item.id });
+  assert.equal(delInactive.deleted, true);
+
+  // Pelanggan aktif benar-benar terhapus (bukan hanya nonaktif)
+  const delActive = await service.deleteCustomer({ userId: 'u-1', id: active.item.id });
+  assert.equal(delActive.deleted, true);
+  assert.equal((await service.listCustomers({ userId: 'u-1', query: { status: 'all' } })).items.length, 0);
+  assert.equal(await repo.getCustomerByIdAnyStatus(active.item.id), null);
+  assert.equal(logs.filter((l) => l.action === 'CUSTOMER_DELETED').length, 2);
+
+  // ID yang benar-benar tidak ada tetap 404
+  await assert.rejects(service.deleteCustomer({ userId: 'u-1', id: 'tidak-ada' }), { code: 'NOT_FOUND', status: 404 });
+  // Tanpa izin -> 403
+  const noPerm = createCustomerService({ repository: repo, authorizationService: createMockAuth(['CUSTOMER_VIEW']) });
+  await assert.rejects(noPerm.deleteCustomer({ userId: 'u-2', id: 'x' }), { code: 'FORBIDDEN', status: 403 });
+});
+
+test('FEATURE-003: deleteBooking hanya untuk status completed/cancelled, ditegakkan di server', async () => {
+  const { createInMemoryBookingRepository } = await import('../../src/booking/in-memory-booking.repository.js');
+  const mk = (id, status) => ({ id, bookingCode: `BK-${id}`, customerName: 'Budi', status, statusLabel: status });
+  const repo = createInMemoryBookingRepository([
+    mk('b-wait', 'waiting_confirmation'),
+    mk('b-verify', 'under_verification'),
+    mk('b-conf', 'confirmed'),
+    mk('b-rej', 'rejected'),
+    mk('b-done', 'completed'),
+    mk('b-cancel', 'cancelled'),
+  ]);
+  const logs = [];
+  const service = createBookingService({
+    repository: repo,
+    authorizationService: createMockAuth(['BOOKING_VIEW', 'BOOKING_DELETE']),
+    activityLog: { async log(entry) { logs.push(entry); } },
+  });
+
+  for (const id of ['b-wait', 'b-verify', 'b-conf', 'b-rej']) {
+    await assert.rejects(service.deleteBooking({ userId: 'u-1', id }), { code: 'BOOKING_NOT_DELETABLE', status: 409 });
+    assert.ok(await repo.getBookingById(id), `${id} tidak boleh terhapus`);
+  }
+
+  assert.deepEqual(await service.deleteBooking({ userId: 'u-1', id: 'b-done' }), { success: true, deleted: true, id: 'b-done' });
+  assert.deepEqual(await service.deleteBooking({ userId: 'u-1', id: 'b-cancel' }), { success: true, deleted: true, id: 'b-cancel' });
+  assert.equal(await repo.getBookingById('b-done'), null);
+  assert.equal(await repo.getBookingById('b-cancel'), null);
+  assert.equal(logs.filter((l) => l.action === 'BOOKING_DELETED').length, 2);
+
+  await assert.rejects(service.deleteBooking({ userId: 'u-1', id: 'b-done' }), { code: 'NOT_FOUND', status: 404 });
+
+  const noPerm = createBookingService({ repository: repo, authorizationService: createMockAuth(['BOOKING_VIEW', 'BOOKING_UPDATE']) });
+  await assert.rejects(noPerm.deleteBooking({ userId: 'u-2', id: 'b-conf' }), { code: 'FORBIDDEN', status: 403 });
+});
+
+test('BUG-001: fleet deleteModel (permanent) menolak model yang direferensikan dan menghapus model tanpa referensi', async () => {
+  const { createFleetService } = await import('../../src/fleet/fleet.service.js');
+  const models = new Map([
+    ['m-free', { id: 'm-free', slug: 'free', name: 'Model Bebas', isActive: true, publicSpecs: null }],
+    ['m-used', { id: 'm-used', slug: 'used', name: 'Model Terpakai', isActive: true, publicSpecs: null }],
+  ]);
+  const repo = {
+    transaction: (work) => work(repo),
+    model: {
+      get: async (id) => models.get(id) ?? null,
+      update: async (id, data) => { const next = { ...models.get(id), ...data }; models.set(id, next); return next; },
+      hasRelations: async (id) => (id === 'm-used' ? { unitCount: 2, bookingCount: 3, hasRelations: true } : { unitCount: 0, bookingCount: 0, hasRelations: false }),
+      delete: async (id) => models.delete(id),
+    },
+  };
+  const service = createFleetService({
+    repository: repo,
+    authorizationService: { requirePermission: async () => {} },
+    activityLog: { log: async () => {} },
+  });
+
+  await assert.rejects(
+    service.deactivateModel({ actor: 'a', id: 'm-used', permanent: true }),
+    (err) => err.status === 409 && err.code === 'MODEL_HAS_RELATIONS' && /2 unit fisik dan 3 pemesanan/.test(err.userMessage),
+  );
+  assert.equal(models.get('m-used').isActive, true);
+
+  const deact = await service.deactivateModel({ actor: 'a', id: 'm-used' });
+  assert.equal(deact.isActive, false);
+  assert.equal(models.has('m-used'), true);
+
+  const del = await service.deactivateModel({ actor: 'a', id: 'm-free', permanent: true });
+  assert.equal(del.deleted, true);
+  assert.equal(models.has('m-free'), false);
 });
 
 test('pricingService validates rentalType/billingUnit, prevents active duplicate rules, and logs rate history', async () => {

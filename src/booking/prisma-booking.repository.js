@@ -93,18 +93,23 @@ export function createPrismaBookingRepository(prisma) {
     },
 
     async getBookingById(id) {
-      const item = await prisma.booking.findUnique({
-        where: { id },
-        include: {
-          unitAssignments: {
-            where: { status: 'assigned' },
-            include: { unit: { select: { id: true, plateNumber: true, year: true, status: true, modelId: true } } },
-            orderBy: { assignedAt: 'desc' },
-            take: 1,
+      try {
+        const item = await prisma.booking.findUnique({
+          where: { id },
+          include: {
+            unitAssignments: {
+              where: { status: 'assigned' },
+              include: { unit: { select: { id: true, plateNumber: true, year: true, status: true, modelId: true } } },
+              orderBy: { assignedAt: 'desc' },
+              take: 1,
+            },
           },
-        },
-      });
-      return serializeBooking(item);
+        });
+        return serializeBooking(item);
+      } catch (err) {
+        if (err?.code === 'P2023') return null;
+        throw err;
+      }
     },
 
     async getBookingByCode(bookingCode) {
@@ -179,6 +184,18 @@ export function createPrismaBookingRepository(prisma) {
         },
       });
       return serializeBooking(updated);
+    },
+
+    // Atomik: hanya menghapus bila status masih terminal (menghindari race dengan perubahan status).
+    // BookingUnitAssignment ikut terhapus via FK onDelete: Cascade; Customer, VehicleUnit, dan FinanceTransaction tidak tersentuh.
+    async deleteBookingIfStatusIn(id, statuses) {
+      try {
+        const result = await prisma.booking.deleteMany({ where: { id, status: { in: statuses } } });
+        return result.count > 0;
+      } catch (err) {
+        if (err?.code === 'P2023') return false;
+        throw err;
+      }
     },
 
     async releaseBookingAssignments(bookingId, bookingStatus) {

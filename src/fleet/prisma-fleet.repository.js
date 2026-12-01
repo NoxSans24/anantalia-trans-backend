@@ -30,7 +30,14 @@ export function createPrismaFleetRepository(prisma) {
               },
             })
           : 0;
-        return { unitCount, bookingCount, hasRelations: unitCount + bookingCount > 0 };
+        const pricingRuleCount = typeof prisma.pricingRule?.count === 'function'
+          ? await prisma.pricingRule.count({
+              where: {
+                OR: [{ modelId: id }, ...(slug ? [{ modelId: slug }] : [])],
+              },
+            })
+          : 0;
+        return { unitCount, bookingCount, pricingRuleCount, hasRelations: unitCount + bookingCount + pricingRuleCount > 0 };
       },
       delete: async (id) => {
         await prisma.vehicleRentalOption.deleteMany({ where: { modelId: id } });

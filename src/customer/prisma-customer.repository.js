@@ -54,13 +54,23 @@ export function createPrismaCustomerRepository(prisma) {
     },
 
     async getCustomerById(id) {
-      const item = await prisma.customer.findUnique({ where: { id } });
-      return item && item.isActive !== false ? serializeCustomer(item) : null;
+      try {
+        const item = await prisma.customer.findUnique({ where: { id } });
+        return item && item.isActive !== false ? serializeCustomer(item) : null;
+      } catch (err) {
+        if (err?.code === 'P2023') return null;
+        throw err;
+      }
     },
 
     async getCustomerByIdAnyStatus(id) {
-      const item = await prisma.customer.findUnique({ where: { id } });
-      return serializeCustomer(item);
+      try {
+        const item = await prisma.customer.findUnique({ where: { id } });
+        return serializeCustomer(item);
+      } catch (err) {
+        if (err?.code === 'P2023') return null;
+        throw err;
+      }
     },
 
     async findDuplicateCustomer({ phone, email, excludeId } = {}) {
@@ -108,6 +118,16 @@ export function createPrismaCustomerRepository(prisma) {
         },
       });
       return serializeCustomer(updated);
+    },
+
+    async deleteCustomer(id) {
+      try {
+        const result = await prisma.customer.deleteMany({ where: { id } });
+        return result.count > 0;
+      } catch (err) {
+        if (err?.code === 'P2023') return false;
+        throw err;
+      }
     },
 
     async deactivateCustomer(id) {

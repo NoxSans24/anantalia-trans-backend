@@ -66,10 +66,13 @@ export function createCustomerService({ repository, authorizationService, activi
 
     async getCustomerById({ userId, id } = {}) {
       await assertPermission(userId, 'CUSTOMER_VIEW');
-      if (repository?.getCustomerById) {
-        const item = await repository.getCustomerById(id);
-        if (item) return { item };
+      let item = null;
+      if (repository?.getCustomerByIdAnyStatus) {
+        item = await repository.getCustomerByIdAnyStatus(id);
+      } else if (repository?.getCustomerById) {
+        item = await repository.getCustomerById(id);
       }
+      if (item) return { item };
       const err = new Error('Customer not found');
       err.code = 'NOT_FOUND';
       err.status = 404;
@@ -204,8 +207,12 @@ export function createCustomerService({ repository, authorizationService, activi
 
     async deleteCustomer({ userId, id } = {}) {
       await assertPermission(userId, 'CUSTOMER_DELETE');
+      // Root cause BUG-002: lookup harus any-status; getCustomerById menyaring pelanggan nonaktif sehingga
+      // pelanggan yang tampil di daftar (status=all) dilaporkan "Customer not found".
       let existing = null;
-      if (repository?.getCustomerById) {
+      if (repository?.getCustomerByIdAnyStatus) {
+        existing = await repository.getCustomerByIdAnyStatus(id);
+      } else if (repository?.getCustomerById) {
         existing = await repository.getCustomerById(id);
       }
       if (!existing) {
@@ -215,20 +222,31 @@ export function createCustomerService({ repository, authorizationService, activi
         throw err;
       }
 
-      if (repository?.deactivateCustomer) {
-        await repository.deactivateCustomer(id);
+      if (!repository?.deleteCustomer) {
+        const err = new Error('Penghapusan permanen pelanggan tidak didukung oleh repository ini');
+        err.code = 'NOT_SUPPORTED';
+        err.status = 501;
+        throw err;
+      }
+      const removed = await repository.deleteCustomer(id);
+      if (!removed) {
+        const err = new Error('Customer not found');
+        err.code = 'NOT_FOUND';
+        err.status = 404;
+        throw err;
       }
 
       if (activityLog?.log) {
         await activityLog.log({
           actor: userId,
-          action: 'CUSTOMER_DEACTIVATED',
+          action: 'CUSTOMER_DELETED',
           resourceType: 'Customer',
           resourceId: id,
+          details: { name: existing.name },
         }).catch(() => {});
       }
 
-      return { success: true };
+      return { success: true, deleted: true };
     },
   };
 }

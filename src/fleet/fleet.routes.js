@@ -26,6 +26,7 @@ export function createAdminFleetRouter({ fleetService, logger } = {}) {
   router.post('/vehicle-models/upload-image', controller.uploadModelImage);
   router.get('/vehicle-models/:id', controller.getModel);
   router.patch('/vehicle-models/:id', controller.updateModel);
+  router.patch('/vehicle-models/:id/status', controller.setModelStatus);
   router.delete('/vehicle-models/:id', controller.deactivateModel);
   router.get('/vehicle-models/:id/rental-options', controller.listRentalOptions);
   router.put('/vehicle-models/:id/rental-options/:rentalType', controller.setRentalOption);

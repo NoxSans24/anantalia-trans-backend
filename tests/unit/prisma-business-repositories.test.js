@@ -133,6 +133,7 @@ function createStatefulPrismaMock() {
         tables.customer.set(where.id, updated);
         return { ...updated };
       },
+      deleteMany: async ({ where }) => ({ count: tables.customer.delete(where.id) ? 1 : 0 }),
     },
     pricingRule: {
       create: async ({ data }) => {
@@ -378,9 +379,9 @@ test('Prisma business repositories persist data across service/repository re-ins
 
     const customers = await customerService.listCustomers({ userId: 'u-1', query: { q: 'Maju' } });
     assert.equal(customers.items.length, 1);
-    // Soft delete customer
+    // Hapus permanen pelanggan (bukan sekadar nonaktif)
     await customerService.deleteCustomer({ userId: 'u-1', id: customers.items[0].id });
-    assert.equal((await customerService.listCustomers({ userId: 'u-1' })).items.length, 0);
+    assert.equal((await customerService.listCustomers({ userId: 'u-1', query: { status: 'all' } })).items.length, 0);
 
     const pricing = await pricingService.listPricing({ userId: 'u-1', query: { modelId: 'mod-1' } });
     assert.equal(pricing.items.length, 1);

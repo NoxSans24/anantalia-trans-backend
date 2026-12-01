@@ -250,6 +250,25 @@ export function createFleetService({ repository, authorizationService, activityL
     return updated;
   }
 
+  async function setModelStatus({ actor, id, isActive }) {
+    await requirePermission(actor, 'FLEET_UPDATE');
+    if (typeof isActive !== 'boolean') reject('INVALID_INPUT');
+    return repository.transaction(async (tx) => {
+      const existing = typeof tx.model.get === 'function' ? await tx.model.get(id) : null;
+      if (!existing) reject('MODEL_NOT_FOUND', 'Model armada tidak ditemukan.');
+      const item = await tx.model.update(id, { isActive });
+      await activityLog.log({
+        actor,
+        action: isActive ? 'FLEET_MODEL_ACTIVATED' : 'FLEET_MODEL_DEACTIVATED',
+        resourceType: 'VehicleModel',
+        resourceId: id,
+        details: { isActive },
+        client: tx,
+      });
+      return item;
+    });
+  }
+
   async function deactivateModel({ actor, id, permanent = false }) {
     await requirePermission(actor, 'FLEET_DELETE');
     if (!permanent) {
@@ -267,28 +286,26 @@ export function createFleetService({ repository, authorizationService, activityL
 
       const relations = typeof tx.model.hasRelations === 'function'
         ? await tx.model.hasRelations(id, existing.slug)
-        : { unitCount: 0, bookingCount: 0, hasRelations: false };
+        : { unitCount: 0, bookingCount: 0, pricingRuleCount: 0, hasRelations: false };
 
-      if (relations.hasRelations || Number(relations.unitCount) > 0 || Number(relations.bookingCount) > 0) {
-        if (typeof tx.model.disableAllRentalOptions === 'function') {
-          await tx.model.disableAllRentalOptions(id);
-        }
-        const deactivatedItem = await tx.model.update(id, { isActive: false, isVerified: false });
-        await activityLog.log({
-          actor,
-          action: 'FLEET_MODEL_DEACTIVATED',
-          resourceType: 'VehicleModel',
-          resourceId: id,
-          details: { reason: 'HAS_RELATIONS', unitCount: relations.unitCount, bookingCount: relations.bookingCount },
-          client: tx,
+      const unitCount = Number(relations.unitCount) || 0;
+      const bookingCount = Number(relations.bookingCount) || 0;
+      const pricingRuleCount = Number(relations.pricingRuleCount) || 0;
+      if (relations.hasRelations || unitCount > 0 || bookingCount > 0 || pricingRuleCount > 0) {
+        // Hapus permanen harus berbeda dari nonaktifkan: model yang direferensikan DITOLAK, bukan diam-diam dinonaktifkan.
+        const parts = [];
+        if (unitCount > 0) parts.push(`${unitCount} unit fisik`);
+        if (bookingCount > 0) parts.push(`${bookingCount} pemesanan`);
+        if (pricingRuleCount > 0) parts.push(`${pricingRuleCount} aturan tarif`);
+        const summary = parts.length > 1
+          ? `${parts.slice(0, -1).join(', ')} dan ${parts[parts.length - 1]}`
+          : (parts[0] || `${unitCount} unit fisik dan ${bookingCount} pemesanan`);
+        const message = `Model "${existing.name}" tidak dapat dihapus permanen karena masih direferensikan oleh ${summary}. Gunakan Nonaktifkan agar riwayat tetap utuh.`;
+        throw Object.assign(new Error(message), {
+          status: 409,
+          code: 'MODEL_HAS_RELATIONS',
+          userMessage: message,
         });
-        return {
-          deleted: false,
-          deactivated: true,
-          permanent: false,
-          reason: 'Model masih memiliki riwayat unit fisik atau pemesanan, sehingga dinonaktifkan dan disembunyikan dari katalog publik.',
-          item: deactivatedItem,
-        };
       }
 
       orphanMediaId = extractMediaIdFromSpecs(existing.publicSpecs);
@@ -865,5 +882,5 @@ export function createFleetService({ repository, authorizationService, activityL
     });
   }
 
-  return Object.freeze({ listCategories, getCategory, createCategory, updateCategory, deactivateCategory, listModels, getModel, createModel, updateModel, deactivateModel, deleteModel: (args) => deactivateModel({ ...args, permanent: true }), uploadModelImage, getPublicModelMedia, listRentalOptions, setRentalOption, listVehicleUnits, getVehicleUnit, createVehicleUnit, updateVehicleUnit, deleteVehicleUnit, listUnitMaintenances, createUnitMaintenance, updateUnitMaintenance, getPublicRentalTypes, getPublicCategories, getPublicModels, getPublicCatalog, getPublicModelDetail, findModelForPublicBooking });
+  return Object.freeze({ listCategories, getCategory, createCategory, updateCategory, deactivateCategory, listModels, getModel, createModel, updateModel, setModelStatus, deactivateModel, deleteModel: (args) => deactivateModel({ ...args, permanent: true }), uploadModelImage, getPublicModelMedia, listRentalOptions, setRentalOption, listVehicleUnits, getVehicleUnit, createVehicleUnit, updateVehicleUnit, deleteVehicleUnit, listUnitMaintenances, createUnitMaintenance, updateUnitMaintenance, getPublicRentalTypes, getPublicCategories, getPublicModels, getPublicCatalog, getPublicModelDetail, findModelForPublicBooking });
 }

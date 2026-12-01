@@ -38,6 +38,7 @@ function messageFor(status, code, error) {
   switch (code) {
     case 'FORBIDDEN': return 'Anda tidak memiliki izin untuk aksi armada ini.';
     case 'DUPLICATE_PLATE': return 'Nomor polisi sudah terdaftar pada unit armada lain.';
+    case 'MODEL_HAS_RELATIONS': return 'Model armada tidak dapat dihapus permanen karena masih memiliki relasi aktif.';
     case 'MODEL_NOT_FOUND': return 'Model armada yang dipilih tidak ditemukan.';
     case 'CONFLICT': return 'Terjadi konflik data atau nomor polisi sudah digunakan.';
     case 'NOT_FOUND': return 'Data kategori, model, atau unit armada tidak ditemukan.';
@@ -111,6 +112,14 @@ export function createFleetController({ fleetService, logger } = {}) {
       if (!authenticated(req, res)) return;
       if (!validId(req.params.id)) return res.status(400).json({ error: { code: 'INVALID_ID' }, requestId: req.id });
       return res.json({ item: await fleetService.updateModel({ actor: req.userId, id: req.params.id, input: req.body }) });
+    }),
+    setModelStatus: handle(async (req, res) => {
+      if (!authenticated(req, res)) return;
+      if (!validId(req.params.id)) return res.status(400).json({ error: { code: 'INVALID_ID' }, requestId: req.id });
+      if (typeof req.body?.isActive !== 'boolean') {
+        return res.status(400).json({ error: { code: 'INVALID_INPUT', message: 'Field isActive (boolean) wajib diisi.' }, requestId: req.id });
+      }
+      return res.json({ item: await fleetService.setModelStatus({ actor: req.userId, id: req.params.id, isActive: req.body.isActive }) });
     }),
     deactivateModel: handle(async (req, res) => {
       if (!authenticated(req, res)) return;

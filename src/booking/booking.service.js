@@ -18,6 +18,8 @@ const ALLOWED_TRANSITIONS = Object.freeze({
   completed: [],
 });
 
+const DELETABLE_STATUSES = Object.freeze(['completed', 'cancelled']);
+
 const STATUS_LABELS = Object.freeze({
   waiting_confirmation: 'Menunggu Konfirmasi',
   under_verification: 'Sedang Diverifikasi',
@@ -510,6 +512,64 @@ export function createBookingService({ repository, authorizationService, activit
         updatedAt: updated.updatedAt,
         ...(priceSnapshot ? { priceSnapshot } : {}),
       };
+    },
+
+    async deleteBooking({ userId, id } = {}) {
+      if (authorizationService) {
+        const allowed = await authorizationService.hasPermission(userId, 'BOOKING_DELETE');
+        if (!allowed) {
+          const err = new Error('Permission denied');
+          err.code = 'FORBIDDEN';
+          err.status = 403;
+          throw err;
+        }
+      }
+
+      const current = repository?.getBookingById ? await repository.getBookingById(id) : null;
+      if (!current) {
+        const err = new Error('Booking not found');
+        err.code = 'NOT_FOUND';
+        err.status = 404;
+        throw err;
+      }
+
+      if (!DELETABLE_STATUSES.includes(current.status)) {
+        const err = new Error(`Pemesanan berstatus "${STATUS_LABELS[current.status] ?? current.status}" tidak dapat dihapus. Hanya pemesanan Selesai atau Dibatalkan yang boleh dihapus.`);
+        err.code = 'BOOKING_NOT_DELETABLE';
+        err.status = 409;
+        throw err;
+      }
+
+      if (!repository?.deleteBookingIfStatusIn) {
+        const err = new Error('Penghapusan pemesanan tidak didukung oleh repository ini');
+        err.code = 'NOT_SUPPORTED';
+        err.status = 501;
+        throw err;
+      }
+      const removed = await repository.deleteBookingIfStatusIn(id, DELETABLE_STATUSES);
+      if (!removed) {
+        const err = new Error('Pemesanan tidak dapat dihapus karena statusnya berubah atau data sudah tidak ada.');
+        err.code = 'BOOKING_NOT_DELETABLE';
+        err.status = 409;
+        throw err;
+      }
+
+      if (settingsRepository?.set) {
+        await settingsRepository.set(`booking_snapshot:${id}`, '').catch(() => {});
+      }
+      localSnapshotStore.delete(id);
+
+      if (activityLog?.log) {
+        await activityLog.log({
+          actor: userId,
+          action: 'BOOKING_DELETED',
+          resourceType: 'Booking',
+          resourceId: id,
+          details: { bookingCode: current.bookingCode, status: current.status, customerName: current.customerName },
+        }).catch(() => {});
+      }
+
+      return { success: true, deleted: true, id };
     },
 
     async updateBookingDetails({ userId, id, patch = {} } = {}) {

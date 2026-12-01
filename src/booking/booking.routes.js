@@ -80,6 +80,15 @@ export function createAdminBookingRouter({ bookingService, logger } = {}) {
     }
   });
 
+  router.delete('/bookings/:id', async (req, res) => {
+    try {
+      const result = await bookingService.deleteBooking({ userId: req.userId, id: req.params.id });
+      return res.status(200).json(result);
+    } catch (error) {
+      return sendRouteError(req, res, error, logger, 'admin_booking_delete_failed');
+    }
+  });
+
   router.get('/bookings/:id/available-units', async (req, res) => {
     try {
       const result = await bookingService.listAvailableUnitsForBooking({
