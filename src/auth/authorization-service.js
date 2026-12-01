@@ -1,10 +1,42 @@
-export function createAuthorizationService({ prisma } = {}) {
+import { LRUCache } from 'lru-cache';
+
+const DEFAULT_PERMISSIONS_CACHE_TTL_MS = 20_000;
+const DEFAULT_PERMISSIONS_CACHE_MAX = 500;
+
+export function createAuthorizationService({
+  prisma,
+  cacheTtlMs = process.env.NODE_ENV === 'test' ? 0 : DEFAULT_PERMISSIONS_CACHE_TTL_MS,
+  cacheMax = DEFAULT_PERMISSIONS_CACHE_MAX,
+} = {}) {
   if (!prisma) throw new TypeError('Prisma client required');
   const inFlightPermissions = new Map();
+  const normalizedTtl = Number.isFinite(cacheTtlMs) && cacheTtlMs > 0 ? Math.floor(cacheTtlMs) : 0;
+  const permissionsCache = normalizedTtl > 0
+    ? new LRUCache({ max: Math.max(1, Math.floor(cacheMax)), ttl: normalizedTtl })
+    : null;
+  let cacheEpoch = 0;
+
+  function invalidateUserPermissions(userId) {
+    cacheEpoch += 1;
+    if (permissionsCache && userId) {
+      permissionsCache.delete(userId);
+    }
+  }
+
+  function clearPermissionsCache() {
+    cacheEpoch += 1;
+    permissionsCache?.clear();
+  }
 
   async function getUserPermissions(userId) {
+    if (permissionsCache) {
+      const cached = permissionsCache.get(userId);
+      if (cached) return new Set(cached);
+    }
+
     let pending = inFlightPermissions.get(userId);
     if (!pending) {
+      const startedEpoch = cacheEpoch;
       pending = (async () => {
         const roles = await prisma.userRole.findMany({
           where: { userId },
@@ -12,13 +44,17 @@ export function createAuthorizationService({ prisma } = {}) {
         });
         const permissions = new Set();
         roles.forEach((ur) => ur.role.permissions.forEach((rp) => permissions.add(rp.permission.code)));
+        if (permissionsCache && startedEpoch === cacheEpoch) {
+          permissionsCache.set(userId, [...permissions]);
+        }
         return permissions;
       })().finally(() => {
         inFlightPermissions.delete(userId);
       });
       inFlightPermissions.set(userId, pending);
     }
-    return pending;
+    const resolved = await pending;
+    return permissionsCache ? new Set(resolved) : resolved;
   }
 
   async function hasPermission(userId, requiredPermission) {
@@ -65,5 +101,14 @@ export function createAuthorizationService({ prisma } = {}) {
     return others > 0; // only prevent if this is last active super admin
   }
 
-  return Object.freeze({ getUserPermissions, hasPermission, requirePermission, canManageUser, getLastActiveSuperAdmin, canRevokeSuperAdmin });
+  return Object.freeze({
+    getUserPermissions,
+    hasPermission,
+    requirePermission,
+    canManageUser,
+    getLastActiveSuperAdmin,
+    canRevokeSuperAdmin,
+    invalidateUserPermissions,
+    clearPermissionsCache,
+  });
 }

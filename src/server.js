@@ -148,7 +148,15 @@ if (totpFactorService && csrfMiddleware && passwordConfigurationValid) {
   const userRepository = createPrismaUserRepository(prisma);
   const sessionRepository = createPrismaSessionRepository(prisma);
   const sessionService = createSessionService({ repository: sessionRepository });
-  const accountLifecycleService = createAccountLifecycleService({ prisma, userRepository, sessionRepository, activityLog });
+  const sessionAdapter = createHttpSessionAdapter({ sessionService });
+  const invalidateUserSessions = (userId) => sessionAdapter.invalidateUser(userId);
+  const accountLifecycleService = createAccountLifecycleService({
+    prisma,
+    userRepository,
+    sessionRepository,
+    activityLog,
+    onUserSessionsRevoked: invalidateUserSessions,
+  });
   const completionRepository = createPrismaMfaCompletionRepository(prisma, { verifyFactor: totpFactorService.verifyCode });
   const mfaVerificationService = createMfaVerificationService({ completionRepository });
   const authenticationOrchestrationService = createAuthenticationOrchestrationService({
@@ -157,7 +165,6 @@ if (totpFactorService && csrfMiddleware && passwordConfigurationValid) {
     mfaVerificationService,
     sessionService,
   });
-  const sessionAdapter = createHttpSessionAdapter({ sessionService });
 
   authRouter = createAuthRouter({
     orchestration: authenticationOrchestrationService,
@@ -174,7 +181,14 @@ if (totpFactorService && csrfMiddleware && passwordConfigurationValid) {
   const adminAccountService = createAdminAccountService({ prisma, authService, activityLog, accountLifecycleService, passwordService: { hash: hashPassword } });
   adminAccountRouter = createAdminAccountRouter({ adminAccountService, authService, activityLog, logger });
 
-  const myProfileService = createMyProfileService({ prisma, passwordService: { hash: hashPassword }, activityLog, totpFactorService, settingsRepository });
+  const myProfileService = createMyProfileService({
+    prisma,
+    passwordService: { hash: hashPassword },
+    activityLog,
+    totpFactorService,
+    settingsRepository,
+    onUserSessionsRevoked: invalidateUserSessions,
+  });
   profileRouter = createProfileRouter({ myProfileService, logger });
   adminFleetRouter = createAdminFleetRouter({ fleetService, logger });
   dashboardRouter = createDashboardRouter({ dashboardService: createDashboardService({ repository: createPrismaDashboardRepository(prisma), authorizationService: authService }), logger });

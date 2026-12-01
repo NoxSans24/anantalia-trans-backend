@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import express from 'express';
+import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import { errorHandler } from './middlewares/error.middleware.js';
 import { notFound } from './middlewares/not-found.middleware.js';
@@ -41,6 +42,7 @@ export function createApp({
     res.setHeader('X-Request-Id', req.id);
     next();
   });
+  app.use(compression({ threshold: 1024 }));
   app.use('/api/v1/admin/content/upload-image', express.json({ limit: '3mb' }));
   app.use('/api/v1/admin/content', express.json({ limit: '1mb' }));
   app.use('/api/v1/admin/vehicle-models/upload-image', express.json({ limit: '3mb' }));

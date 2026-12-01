@@ -69,7 +69,15 @@ function normalizePhone(phone) {
   return normalized;
 }
 
-export function createMyProfileService({ prisma, passwordService, activityLog, totpFactorService, settingsRepository, fetchImpl = globalThis.fetch } = {}) {
+export function createMyProfileService({
+  prisma,
+  passwordService,
+  activityLog,
+  totpFactorService,
+  settingsRepository,
+  fetchImpl = globalThis.fetch,
+  onUserSessionsRevoked = null,
+} = {}) {
   if (!prisma || !passwordService || !activityLog) throw new TypeError('All dependencies required');
   const localEmailChallenges = new Map();
 
@@ -512,6 +520,7 @@ export function createMyProfileService({ prisma, passwordService, activityLog, t
       where,
       data: { revokedAt: new Date() },
     });
+    onUserSessionsRevoked?.(userId);
     await activityLog.log({
       actor: userId,
       action: 'OTHER_SESSIONS_REVOKED',

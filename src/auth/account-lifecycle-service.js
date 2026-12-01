@@ -6,7 +6,14 @@ function validUserId(userId) {
     && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId);
 }
 
-export function createAccountLifecycleService({ prisma, userRepository, sessionRepository, activityLog, clock = () => new Date() } = {}) {
+export function createAccountLifecycleService({
+  prisma,
+  userRepository,
+  sessionRepository,
+  activityLog,
+  clock = () => new Date(),
+  onUserSessionsRevoked = null,
+} = {}) {
   if (typeof prisma?.$transaction !== 'function'
     || typeof userRepository?.findLifecycleState !== 'function'
     || typeof userRepository?.updateLifecycle !== 'function'
@@ -23,7 +30,7 @@ export function createAccountLifecycleService({ prisma, userRepository, sessionR
     const now = clock();
     if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw new Error('Account lifecycle service unavailable');
 
-    return prisma.$transaction(async (tx) => {
+    const outcome = await prisma.$transaction(async (tx) => {
       const current = await userRepository.findLifecycleState(userId, tx);
       if (!current) return missing;
       if (current.deletedAt !== null && !softDelete) return missing;
@@ -56,8 +63,14 @@ export function createAccountLifecycleService({ prisma, userRepository, sessionR
       if (activityLog && typeof actor === 'string' && typeof action === 'string') {
         await activityLog.log({ actor, action, resourceType: 'User', resourceId: userId, targetUserId: userId, client: tx });
       }
-      return Object.freeze({ status: 'ACCOUNT_UPDATED' });
+      return Object.freeze({ status: 'ACCOUNT_UPDATED', deactivated: deactivates });
     });
+
+    if (outcome.status === 'ACCOUNT_UPDATED' && outcome.deactivated) {
+      onUserSessionsRevoked?.(userId);
+      return Object.freeze({ status: 'ACCOUNT_UPDATED' });
+    }
+    return outcome.status === 'ACCOUNT_UPDATED' ? Object.freeze({ status: 'ACCOUNT_UPDATED' }) : outcome;
   }
 
   return Object.freeze({

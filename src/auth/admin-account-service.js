@@ -77,7 +77,7 @@ export function createAdminAccountService({ prisma, authService, activityLog, ac
   async function updateAdminRole({ actor, targetUserId, newRoles }) {
     if (!validRoles(newRoles)) throw rejected('INVALID_ROLE');
     await requireManager(actor, 'USER_UPDATE_ROLE', targetUserId);
-    return prisma.$transaction(async (tx) => {
+    const updated = await prisma.$transaction(async (tx) => {
       const target = await tx.user.findUnique({ where: { id: targetUserId }, include: { roles: { include: { role: true } } } });
       if (!target || target.deletedAt !== null) throw rejected('ACCOUNT_NOT_FOUND');
       if (!manageableAccount(target)) throw rejected('ACCOUNT_NOT_MANAGEABLE');
@@ -89,6 +89,8 @@ export function createAdminAccountService({ prisma, authService, activityLog, ac
       await activityLog.log({ actor, action: 'USER_ROLE_CHANGED', resourceType: 'User', resourceId: targetUserId, targetUserId, details: { oldRoles, newRoles }, client: tx });
       return tx.user.findUnique({ where: { id: targetUserId }, include: { roles: { include: { role: true } } } });
     });
+    authService.invalidateUserPermissions?.(targetUserId);
+    return updated;
   }
 
   async function transition({ actor, targetUserId, permission, status, softDelete = false, action }) {
@@ -102,6 +104,7 @@ export function createAdminAccountService({ prisma, authService, activityLog, ac
       : await accountLifecycleService.setStatus(targetUserId, status, { actor, action });
     if (result.status === 'ACCOUNT_LIFECYCLE_DENIED') throw rejected('LAST_SUPER_ADMIN_PROTECTED');
     if (result.status !== 'ACCOUNT_UPDATED') throw rejected('ACCOUNT_NOT_FOUND');
+    authService.invalidateUserPermissions?.(targetUserId);
     return prisma.user.findUnique({ where: { id: targetUserId }, select: { id: true, status: true, deletedAt: true } });
   }
 

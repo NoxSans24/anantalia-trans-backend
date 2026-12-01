@@ -98,6 +98,7 @@ export function createAuthRouter({ orchestration, sessionService, sessionAdapter
 
       const token = req.cookies?.[sessionAdapter.cookieName];
       if (token) {
+        sessionAdapter.invalidateToken?.(token);
         const validation = await sessionService.validateSession(token);
         if (validation.status === 'SESSION_VALID') {
           await sessionService.revokeSession({ token, userId: validation.userId });
@@ -141,6 +142,7 @@ export function createAuthRouter({ orchestration, sessionService, sessionAdapter
       const token = req.cookies?.[sessionAdapter.cookieName];
       const result = await sessionService.rotateSession(token);
       if (result.status !== 'SESSION_ROTATED') return res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Session invalid or expired' } });
+      sessionAdapter.invalidateToken?.(token);
       sessionAdapter.setCookie(res, result.token);
       csrfMiddleware.setSessionToken(res, result.token);
       return res.status(200).json({ status: result.status, expiresAt: result.expiresAt });
@@ -163,6 +165,7 @@ export function createAuthRouter({ orchestration, sessionService, sessionAdapter
       const session = await sessionAdapter.validateFromCookie(req);
       if (!session) return res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Session invalid or expired' } });
       await sessionService.revokeAllUserSessions(session.userId);
+      sessionAdapter.invalidateUser?.(session.userId);
       sessionAdapter.clearCookie(res);
       csrfMiddleware.clearCookie(res);
       return res.status(200).json({ status: 'SESSIONS_REVOKED' });
